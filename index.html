@@ -72,6 +72,7 @@ header h1{flex:1;margin:0;font-size:15px;letter-spacing:.14em;text-transform:upp
 .er .lab{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--acc)}
 .combo{margin:0;padding:10px 16px;border-top:1px solid var(--line);background:#2e2519}
 .combo b{color:var(--acc)}
+.ec{display:flex;gap:8px;margin-top:6px}.ec select,.sel{flex:1;min-width:0;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 8px;font:inherit;font-size:14px}
 .ticks{display:flex;gap:8px;padding:10px 16px;flex-wrap:wrap}
 .ticks button{width:38px;height:38px;border:2px solid var(--acc);border-radius:8px}
 .ticks button.on{background:var(--acc2);border-color:var(--acc2)}
@@ -224,57 +225,83 @@ ttrack.addEventListener('click',e=>{const sl=e.target.closest('.slide');if(!sl)r
  showT(i)});
 /* ---------- encounter roller ---------- */
 const HOOK={'Enemy':'hook_enemy','Hazard':'hook_hazard','Mystery':'hook_mystery','Stranger':'hook_stranger','Lore':'hook_lore','Loot grab':'hook_loot','Chase':'hook_chase','Wonder':'hook_wonder'};
-let E=null;
-function pickT(tid){const t=TB[tid],n=d20();return {tid,n,ri:rowFor(t,n)}}
-function genEnc(){
- const R=[];const add=(label,tid,extra)=>{const p=pickT(tid);p.label=label;Object.assign(p,extra||{});R.push(p);return p};
- const first=add('Encounter type','type');
+let E=null,editMode=false,forceType='';
+const exactN=r=>r.lo===r.hi?r.lo:null; // a picked row only counts as a number when it has one
+function rollP(tid,role,label,keep,opt,no20){
+ const k=keep&&keep[role];
+ if(k)return Object.assign({tid,n:k.n,ri:k.ri,role,label},opt||{});
+ let n;do{n=d20()}while(no20&&n===20);
+ return Object.assign({tid,n,ri:rowFor(TB[tid],n),role,label},opt||{})}
+function build(keep){
+ const R=[];const add=(tid,role,label,opt,no20)=>{const p=rollP(tid,role,label,keep,opt,no20);R.push(p);return p};
+ const first=add('type','type','Encounter type');
  let types=[first];
- if(first.ri===TB.type.rows.length-1){types=[];for(let k=0;k<2;k++){let p;do{p=pickT('type')}while(p.n===20);p.label='Encounter type '+(k+1)+' (double trouble)';R.push(p);types.push(p)}}
- types.forEach(p=>{const nm=TB.type.rows[p.ri].c[0];if(HOOK[nm])add('Hook · '+nm,HOOK[nm])});
- add('Terrain','terrain');add('Landmark','landmark');add('Challenge','challenge');
- if(types.some(p=>TB.type.rows[p.ri].c[0]==='Enemy')){add('Enemy','enemy');add('Trick','trick');add('Mood','mood')}
- add('Weather','weather',{nocombo:true});
- const cr=R.filter(r=>!r.nocombo),combos=[];
+ if(first.ri===TB.type.rows.length-1){types=[];[1,2].forEach(k=>types.push(add('type','type'+k,'Encounter type '+k+' (double trouble)',null,true)))}
+ types.forEach((p,k)=>{const nm=TB.type.rows[p.ri].c[0];if(HOOK[nm])add(HOOK[nm],'hook'+k,'Hook · '+nm)});
+ add('terrain','terrain','Terrain');add('landmark','landmark','Landmark');add('challenge','challenge','Challenge');
+ if(types.some(p=>TB.type.rows[p.ri].c[0]==='Enemy')){add('enemy','enemy','Enemy');add('trick','trick','Trick');add('mood','mood','Mood')}
+ add('weather','weather','Weather',{nocombo:true});
+ return R}
+const keepOf=R=>Object.fromEntries(R.map(r=>[r.role,{n:r.n,ri:r.ri}]));
+function computeCombos(R){
+ const cr=R.filter(r=>!r.nocombo&&r.n!=null),combos=[];
  if(cr.some(r=>r.n===1))combos.push(['Trouble brewing','A 1 was rolled. Roll a Twist and spring it when the Tension track first fills, or straight away if you like.','twist']);
  if(cr.some(r=>r.n===20))combos.push(['Lucky star','A 20 was rolled. Roll the Reward twice and the players pick one.','pick']);
  const by={};cr.forEach(r=>(by[r.n]=by[r.n]||[]).push(r.label));
  Object.entries(by).forEach(([n,l])=>{if(l.length>=3)combos.push(['Legendary','Three of a kind: '+n+' on '+l.join(', ')+'. Add a boss (Enemy 20) or a Wonder hook, and the party gets two Rewards.','both']);
   else if(l.length===2)combos.push(['Personal','A pair of '+n+'s ('+l.join(' & ')+'). The encounter ties into one character\'s past. That player says how, and their first roll is lucky.',null])});
- const ch=R.find(r=>r.label==='Challenge');
- if(ch.n>=15)combos.push(['High stakes','Challenge '+ch.n+'. Roll the Reward twice and the players pick one.','pick']);
- const tr=R.find(r=>r.label==='Terrain');
- const big=first.n+tr.n>=30;
+ const ch=R.find(r=>r.role==='challenge');
+ if(ch.n!=null&&ch.n>=15)combos.push(['High stakes','Challenge '+ch.n+'. Roll the Reward twice and the players pick one.','pick']);
+ const tr=R.find(r=>r.role==='terrain'),first=R[0];
+ const big=first.n!=null&&tr.n!=null&&first.n+tr.n>=30;
  if(big)combos.push(['Big scene','Encounter '+first.n+' + Terrain '+tr.n+' = '+(first.n+tr.n)+'. Use a Tension track of 8 instead of 6.',null]);
- E={R,combos,big,ticks:0,rewards:[],twists:[],bonus:false,mode:combos.some(c=>c[2]==='both')?'both':combos.some(c=>c[2]==='pick')?'pick':null};
- renderEnc()}
-function erow(r){const t=TB[r.tid],c=t.rows[r.ri].c;let body;
+ return {combos,big,mode:combos.some(c=>c[2]==='both')?'both':combos.some(c=>c[2]==='pick')?'pick':null}}
+function setE(R,prev){const c=computeCombos(R);
+ E=Object.assign({R,ticks:prev?prev.ticks:0,rewards:prev?prev.rewards:[],twists:prev?prev.twists:[],bonus:prev?prev.bonus:false},c);
+ E.ticks=Math.min(E.ticks,E.big?8:6);renderEnc()}
+function genEnc(){let keep=null;
+ if(forceType!==''){const r=TB.type.rows[+forceType];keep={type:{ri:+forceType,n:exactN(r)}}}
+ setE(build(keep))}
+function erow(r,ed){const t=TB[r.tid],c=t.rows[r.ri].c;let body;
  if(c.length===1)body=esc(c[0]);else if(c.length===2)body=`<b>${esc(c[0])}</b> ${esc(c[1])}`;
  else body=`<b>${esc(c[0])}</b>`+c.slice(1).map((x,k)=>`<div class="kv"><span>${esc(t.cols[k+1])}</span> ${esc(x)}</div>`).join('');
- return `<div class="er"><div class="n">${r.n}</div><div><div class="lab">${esc(r.label)}</div>${body}</div></div>`}
+ let ctl='';
+ if(ed&&editMode&&r.role){const last=t.rows.length-1,no20=/^type[12]$/.test(r.role);
+  ctl=`<div class="ec"><select data-role="${r.role}" aria-label="Choose ${esc(r.label)}">${t.rows.map((x,i)=>no20&&i===last&&r.tid==='type'?'':`<option value="${i}" ${i===r.ri?'selected':''}>${rng(x)} · ${esc(x.c[0].slice(0,38))}</option>`).join('')}</select><button class="roll sm ghost" data-reroll="${r.role}" aria-label="Reroll ${esc(r.label)}">↻</button></div>`}
+ return `<div class="er"><div class="n">${r.n==null?'✎':r.n}</div><div style="flex:1;min-width:0"><div class="lab">${esc(r.label)}</div>${body}${ctl}</div></div>`}
 function renderEnc(){
- let h=`<div class="ch"><div class="cat">Quest</div><h2>Roll an encounter</h2><div class="sub">Type, hook, place, problem, and your combos, in one tap.</div></div><div class="rollbar"><button class="roll" id="genBtn">🎲 Roll encounter</button></div>`;
+ let h=`<div class="ch"><div class="cat">Quest</div><h2>Roll an encounter</h2><div class="sub">Roll it all, pick the type yourself, or edit any row after.</div></div>`;
+ h+=`<div class="rollbar"><button class="roll" id="genBtn">🎲 Roll encounter</button><div class="rr"><select class="sel" id="ftype" aria-label="Encounter type to start with"><option value="">Random type</option>${TB.type.rows.map((r,i)=>`<option value="${i}" ${String(i)===forceType?'selected':''}>Start with ${esc(r.c[0])}</option>`).join('')}</select><button class="roll sm ghost" id="editBtn">${editMode?'✓ Editing rows':'✎ Edit rows'}</button></div></div>`;
  if(E){
-  h+=E.R.map(erow).join('');
+  h+=E.R.map(r=>erow(r,true)).join('');
   if(E.combos.length)h+=E.combos.map(c=>`<p class="combo"><b>${esc(c[0])}.</b> ${esc(c[1])}</p>`).join('');
   else h+='<p class="combo"><b>No combos.</b> Nothing special this time.</p>';
+  if(E.R.some(r=>r.n==null))h+='<p class="combo" style="color:var(--dim);font-size:13px">Rows you picked from a number range (✎) don\'t count towards combos, since there\'s no exact number.</p>';
   const max=E.big?8:6;
   h+=`<div class="sect"><h3>Tension track · ${max} boxes</h3><div class="hint pl" style="font-size:13px">Tick one each time a player fails, an enemy hits, or a round ends in a Hazard, Chase or Loot grab. A triumph rubs out two.</div></div><div class="ticks" id="ticks">${Array.from({length:max},(_,i)=>`<button data-t="${i}" class="${i<E.ticks?'on':''}" aria-label="Tension box ${i+1}"></button>`).join('')}</div>`;
   if(E.ticks>=max)h+=`<p class="combo"><b>Tension is full!</b> Spring a Twist, then rub the boxes out. <button class="roll sm" id="twBtn">Roll twist</button></p>`;
   const two=E.mode!==null||E.bonus;
   h+=`<label class="chk"><input type="checkbox" id="bonus" ${E.bonus?'checked':''}> Mystery solved, Stranger helped, or won without a fight (reward rolled twice)</label>`;
   h+=`<div class="btns"><button class="roll sm" id="rwBtn">🎁 Roll reward${two?' ×2':''}</button><button class="roll sm ghost" id="twBtn2">Roll twist</button></div>`;
-  if(E.rewards.length)h+=`<div class="sect"><h3>Reward${E.rewards.length>1?'s':''}${E.rewards.length>1?(E.mode==='both'?' · the party gets both':' · the players pick one'):''}</h3>${E.rewards.map(erow).join('')}</div>`;
-  if(E.twists.length)h+=`<div class="sect"><h3>Twist</h3>${E.twists.map(erow).join('')}</div>`;
+  if(E.rewards.length)h+=`<div class="sect"><h3>Reward${E.rewards.length>1?'s':''}${E.rewards.length>1?(E.mode==='both'?' · the party gets both':' · the players pick one'):''}</h3>${E.rewards.map(r=>erow(r)).join('')}</div>`;
+  if(E.twists.length)h+=`<div class="sect"><h3>Twist</h3>${E.twists.map(r=>erow(r)).join('')}</div>`;
  }
  $('#rcard').innerHTML=h}
+const dropDeps=(keep,role)=>{if(/^type/.test(role)){delete keep.hook0;delete keep.hook1;if(role==='type'){delete keep.type1;delete keep.type2}}};
 $('#rcard').addEventListener('click',e=>{
  if(e.target.closest('#genBtn'))return genEnc();
+ if(e.target.closest('#editBtn')){editMode=!editMode;return renderEnc()}
+ const rr=e.target.closest('[data-reroll]');
+ if(rr){const role=rr.dataset.reroll,keep=keepOf(E.R);delete keep[role];dropDeps(keep,role);return setE(build(keep),E)}
  const tk=e.target.closest('#ticks button');
  if(tk){const i=+tk.dataset.t;E.ticks=(i<E.ticks)?i:i+1;return renderEnc()}
- if(e.target.closest('#twBtn')||e.target.closest('#twBtn2')){const p=pickT('twist');p.label='Twist';E.twists=[p];if(e.target.closest('#twBtn'))E.ticks=0;return renderEnc()}
- if(e.target.closest('#rwBtn')){const k=(E.mode!==null||E.bonus)?2:1;E.rewards=[];for(let j=0;j<k;j++){const p=pickT('reward');p.label='Reward '+(j+1);E.rewards.push(p)}return renderEnc()}});
-$('#rcard').addEventListener('change',e=>{if(e.target.id==='bonus'){E.bonus=e.target.checked;renderEnc()}});
+ if(e.target.closest('#twBtn')||e.target.closest('#twBtn2')){const t=TB.twist,n=d20();E.twists=[{tid:'twist',n,ri:rowFor(t,n),label:'Twist'}];if(e.target.closest('#twBtn'))E.ticks=0;return renderEnc()}
+ if(e.target.closest('#rwBtn')){const k=(E.mode!==null||E.bonus)?2:1;E.rewards=[];for(let j=0;j<k;j++){const t=TB.reward,n=d20();E.rewards.push({tid:'reward',n,ri:rowFor(t,n),label:'Reward '+(j+1)})}return renderEnc()}});
+$('#rcard').addEventListener('change',e=>{const el=e.target;
+ if(el.id==='bonus'){E.bonus=el.checked;return renderEnc()}
+ if(el.id==='ftype'){forceType=el.value;return}
+ if(el.dataset.role){const role=el.dataset.role,p=E.R.find(r=>r.role===role),ri=+el.value,keep=keepOf(E.R);
+  keep[role]={ri,n:exactN(TB[p.tid].rows[ri])};dropDeps(keep,role);setE(build(keep),E)}});
 /* ---------- guide ---------- */
 const GUIDE=[
 ['How to use','<ol><li><b>Roll the encounter.</b> Roll the Encounter type, then its hook. The hook tells you what is going on.</li><li><b>Roll the place.</b> Roll a Terrain and a Landmark, and describe them. The terrain rule and the landmark work for everyone in the scene, enemies too.</li><li><b>Roll the problem.</b> Roll a Challenge. For an Enemy encounter, roll an Enemy, its Trick and its Mood as well, or instead.</li><li><b>Check for combos.</b> Look at all the numbers you rolled. Pairs, 1s and 20s set off combos.</li><li><b>Play it, then reward it.</b> Play it the Quest way: each player moves and does one thing, then the Guide\'s creatures act. When the scene ends, roll on Rewards.</li></ol>'],
